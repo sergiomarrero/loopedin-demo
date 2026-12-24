@@ -107,6 +107,23 @@ async function loadState(phone: string, channel: Channel) {
   if (!st) {
     st = await prisma.conversationState.create({ data: { phone, channel, flow: 'idle' } });
   }
+  // Phone is the join key: a member who registered in the app with this
+  // number is the same person now texting us. Link on first contact so they
+  // get "welcome back" + a question instead of being asked to sign up again.
+  // A text from the number is proof of possession, hence phoneVerified.
+  if (!st.memberId) {
+    const existing = await prisma.member.findUnique({ where: { phone }, select: { id: true } });
+    if (existing) {
+      const [, , linked] = await prisma.$transaction([
+        // The member may still be linked to an old number's state; memberId is
+        // unique on ConversationState, so release it before re-linking.
+        prisma.conversationState.updateMany({ where: { memberId: existing.id }, data: { memberId: null } }),
+        prisma.member.update({ where: { id: existing.id }, data: { phoneVerified: true } }),
+        prisma.conversationState.update({ where: { phone }, data: { memberId: existing.id } }),
+      ]);
+      st = linked;
+    }
+  }
   return st;
 }
 
@@ -136,21 +153,34 @@ async function getMember(memberId: string | null | undefined) {
 // Next question this member should get. For You first (highest reward), then
 // Browse (which may require a qualifier gate). Skips answered, deep-linked,
 // and tags the member said NO to.
-export async function nextQuestionFor(memberId: string, ctx: Ctx) {
-  const member = await prisma.member.findUnique({
-    where: { id: memberId },
-    include: { answers: { select: { questionId: true } } },
+//
+// `preload` lets the scheduler hand in a member (with answers) and the live
+// question list it already fetched for a whole page, so a fan-out to N members
+// costs O(1) queries per page instead of 2 per member. Behaviour is identical.
+export type MemberForEligibility = Awaited<ReturnType<typeof loadMemberForEligibility>>;
+export function loadMemberForEligibility(where: { id: string } | { id: { in: string[] } }) {
+  return prisma.member.findMany({ where, include: { answers: { select: { questionId: true } } } });
+}
+export function loadLiveQuestions() {
+  return prisma.question.findMany({
+    where: { status: 'live', feed: { not: null } },
+    orderBy: [{ cents: 'desc' }, { createdAt: 'asc' }],
   });
+}
+
+export async function nextQuestionFor(
+  memberId: string,
+  ctx: Ctx,
+  preload: { member?: MemberForEligibility[number]; questions?: Awaited<ReturnType<typeof loadLiveQuestions>> } = {},
+) {
+  const member = preload.member ?? (await loadMemberForEligibility({ id: memberId }))[0];
   if (!member) return null;
   const answered = new Set(member.answers.map((a) => a.questionId));
   const qualifiedFor = parseJson(member.qualifiedFor, {});
   const profile = parseJson(member.profile, {});
   const deepLinked: Record<string, boolean> = ctx.deepLinked || {};
 
-  const qs = await prisma.question.findMany({
-    where: { status: 'live', feed: { not: null } },
-    orderBy: [{ cents: 'desc' }, { createdAt: 'asc' }],
-  });
+  const qs = preload.questions ?? (await loadLiveQuestions());
 
   for (const feed of ['foryou', 'browse']) {
     for (const q of qs) {

@@ -5,6 +5,40 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { memberApi, getToken, setToken } from '../api';
 
+// ===== SMS-first entry =====
+// Members can start over text before they ever open this app: text JOIN to
+// the LoopedIn number, answer by SMS/WhatsApp, then sign in here by phone to
+// find the wallet they built up. The number comes from VITE_SMS_NUMBER at
+// build time (E.164, e.g. +18885551234). The REAL app hides every SMS entry
+// point when it's unset — a placeholder number must never ship live — while
+// the hermetic demo/flow builds fall back to an obviously-sample number so the
+// design can still be reviewed.
+const IS_DEMO_BUILD = typeof window !== 'undefined' && (window as any).__LOOPEDIN_DEMO__ === true;
+const SMS_NUMBER = String(import.meta.env.VITE_SMS_NUMBER || (IS_DEMO_BUILD ? '+15550100199' : '')).trim();
+// "+18885551234" → "(888) 555-1234". Anything that isn't a 10-digit US number
+// is shown as-is rather than mangled.
+function smsDisplay(e164) {
+  const d = String(e164).replace(/\D/g, '');
+  const n = d.length === 11 && d[0] === '1' ? d.slice(1) : d;
+  if (n.length !== 10) return e164;
+  return `(${n.slice(0, 3)}) ${n.slice(3, 6)}-${n.slice(6)}`;
+}
+// `?&body=` is the one form both iOS and Android open prefilled in Messages.
+function smsHref(body) {
+  return `sms:${SMS_NUMBER}?&body=${encodeURIComponent(body)}`;
+}
+// The server keys members on E.164; US numbers are the only ones sold to today.
+function toE164(digits) {
+  return digits.length === 11 && digits[0] === '1' ? `+${digits}` : `+1${digits}`;
+}
+// Live formatting for the phone fields: "(555) 555-5555" as you type.
+function formatUsPhone(raw) {
+  const d = raw.replace(/\D/g, '').slice(0, 10);
+  if (d.length < 4)   return d;
+  if (d.length < 7)   return `(${d.slice(0,3)}) ${d.slice(3)}`;
+  return `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}`;
+}
+
 
 // ===== source: 3781690f =====
 
@@ -468,43 +502,6 @@ function dollarsFmt(c) {
 
 const PULSE_QUESTIONS = [
   // ---------- For You ----------
-  // Product reviews lead the feed: look at real media, react, then say why.
-  {
-    id: 'q-review-juice',
-    text: "Would you grab this at the store? Tell us why or why not.",
-    buyer: "Harvest Foods Co.",
-    buyerType: "BRAND",
-    mode: "voice",
-    cents: 100,
-    trial: false,
-    feed: 'foryou',
-    qualifier: null,
-    review: {
-      media: [
-        { type: 'video', src: '/review/juice-promo.mp4', webm: '/review/juice-promo.webm', alt: 'Harvest Sips promo video' },
-        { type: 'image', src: '/review/juice-front.svg', alt: 'Harvest Sips bottle, front' },
-        { type: 'image', src: '/review/juice-label.svg', alt: 'Nutrition label' },
-      ],
-      reactions: ["I'd buy it", "Not for me", "Too pricey"],
-    },
-  },
-  {
-    id: 'q-review-app',
-    text: "This is a new app for managing your benefits. What's confusing or missing?",
-    buyer: "Detroit Benefits Lab",
-    buyerType: "RESEARCH",
-    mode: "voice",
-    cents: 150,
-    trial: false,
-    feed: 'foryou',
-    qualifier: null,
-    review: {
-      media: [
-        { type: 'image', src: '/review/app-home.svg', alt: 'BenefitTrack app home screen', bg: '#FFFFFF' },
-      ],
-      reactions: ["Easy to use", "Confusing", "Incomplete"],
-    },
-  },
   {
     id: 'q-snap',
     text: "What's one thing that made applying for SNAP harder than it had to be?",
@@ -1114,40 +1111,12 @@ function TabBar({ active, onChange, anonymous }) {
 // ---------- Question card ----------
 function QuestionCard({ q, onAnswer, showQualifier = false, locked = false }) {
   const isVoice = q.mode === 'voice';
-  // Review questions show their media as the card hero (first image; the full
-  // story/video experience opens on tap).
-  const thumb = q.review?.media?.find(m => m.type === 'image') || null;
   return (
     <PCard interactive={!locked} onClick={onAnswer} style={{
       padding: 18, position: 'relative',
       opacity: locked ? 0.55 : 1,
       cursor: locked ? 'pointer' : 'pointer',
     }}>
-      {thumb && (
-        <div style={{
-          margin: '-18px -18px 14px', position: 'relative',
-          borderRadius: '16px 16px 0 0', overflow: 'hidden',
-          height: 170, background: SURFACE_TINT,
-        }}>
-          <img src={thumb.src} alt={thumb.alt || ''} style={{
-            width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center top', display: 'block',
-          }} />
-          <span style={{
-            position: 'absolute', top: 12, left: 12,
-            background: INK, color: '#fff', borderRadius: 999,
-            padding: '5px 11px', fontSize: 10, fontWeight: 800,
-            letterSpacing: 1, textTransform: 'uppercase',
-          }}>Product review</span>
-          {q.review.media.some(m => m.type === 'video') && (
-            <span style={{
-              position: 'absolute', bottom: 12, right: 12,
-              background: 'rgba(17,17,17,0.72)', color: '#fff', borderRadius: 999,
-              padding: '5px 11px', fontSize: 10, fontWeight: 800,
-              letterSpacing: 1, textTransform: 'uppercase',
-            }}>Video</span>
-          )}
-        </div>
-      )}
       {locked && (
         <div style={{
           position: 'absolute', top: 14, right: 14,
@@ -1970,386 +1939,32 @@ function makeAudioRecorder(stream) {
 
 
 
-// ===== Product review — full-screen story flow =====
-// The Instagram/TikTok grammar applied to research: media fills the screen
-// (segment bars for multi-image, muted autoplay for video), one tap on a
-// reaction chip, then say why — hold-to-talk voice note (WhatsApp-style) or a
-// short text. Swipe up to skip to the next question.
-function ReviewScreen({ qid, state, back, onSubmit, onSkipNext }) {
-  const q = findQuestion(qid);
-  const media = q?.review?.media || [];
-  const reactions = q?.review?.reactions || [];
-  const [idx, setIdx] = React.useState(0);
-  const [reaction, setReaction] = React.useState(null);
-  const [mode, setMode] = React.useState('voice'); // 'voice' | 'text'
-  const [text, setText] = React.useState('');
-  const [sound, setSound] = React.useState(false);
-  const { kb } = useKeyboardInset();
-  const kbPad = useIsRealPhone() && kb > 60 ? kb : 0; // see AnswerScreen
-  const videoRef = React.useRef(null);
-  // Kick autoplay explicitly: React sets `muted` as a property after mount,
-  // which some browsers don't count for the muted-autoplay allowance.
-  React.useEffect(() => {
-    const v = videoRef.current;
-    if (v) { v.muted = !sound; v.play().catch(() => {}); }
-  }, [idx, sound]);
-
-  // --- hold-to-talk recorder (press = record, release = done) ---
-  const [recState, setRecState] = React.useState('idle'); // idle|recording|recorded
-  const [recTime, setRecTime] = React.useState(0);
-  const [recordedUrl, setRecordedUrl] = React.useState(null);
-  const [recHint, setRecHint] = React.useState(null);
-  const recorderRef = React.useRef(null);
-  const chunksRef = React.useRef([]);
-  const streamRef = React.useRef(null);
-  const holdT0 = React.useRef(0);
-
-  React.useEffect(() => {
-    if (recState !== 'recording') return;
-    const t = setInterval(() => setRecTime(r => r + 1), 1000);
-    return () => clearInterval(t);
-  }, [recState]);
-
-  // True while the finger is down. getUserMedia is async, so a quick tap can
-  // release before the recorder exists — without this the mic would start
-  // afterwards and keep recording with nothing to stop it.
-  const holdingRef = React.useRef(false);
-  const holdStart = async (e) => {
-    if (recState === 'recorded') return;
-    e.preventDefault();
-    setRecHint(null);
-    holdingRef.current = true;
-    if (recordedUrl) { URL.revokeObjectURL(recordedUrl); setRecordedUrl(null); }
-    // Never stack recorders: close anything a previous hold left behind.
-    const prev = recorderRef.current;
-    if (prev && prev.state !== 'inactive') { try { prev.onstop = null; prev.stop(); } catch { /* ignore */ } }
-    (streamRef.current?.getTracks() || []).forEach(t => t.stop());
-    streamRef.current = null;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!holdingRef.current) { // released before the mic came up — a tap
-        stream.getTracks().forEach(t => t.stop());
-        setRecHint('Hold the button while you talk, release when you’re done.');
-        return;
-      }
-      streamRef.current = stream;
-      const { mr, blobFromChunks } = makeAudioRecorder(stream);
-      chunksRef.current = [];
-      mr.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunksRef.current.push(ev.data); };
-      recorderRef.current = mr;
-      recorderRef.current.blobFromChunks = blobFromChunks;
-      holdT0.current = Date.now();
-      mr.start();
-      setRecTime(0);
-      setRecState('recording');
-    } catch {
-      setRecHint('We couldn’t reach your microphone — check the permission, or type instead.');
-    }
-  };
-  const holdEnd = () => {
-    holdingRef.current = false;
-    const mr = recorderRef.current;
-    if (!mr || mr.state === 'inactive') return;
-    const heldMs = Date.now() - holdT0.current;
-    mr.onstop = () => {
-      (streamRef.current?.getTracks() || []).forEach(t => t.stop());
-      streamRef.current = null;
-      if (heldMs < 500) { // a tap, not a hold — teach the gesture
-        setRecState('idle'); setRecTime(0);
-        setRecHint('Hold the button while you talk, release when you’re done.');
-        return;
-      }
-      setRecordedUrl(URL.createObjectURL(mr.blobFromChunks(chunksRef.current)));
-      setRecState('recorded');
-    };
-    mr.stop();
-  };
-  const resetRec = () => {
-    if (recordedUrl) { URL.revokeObjectURL(recordedUrl); setRecordedUrl(null); }
-    setRecState('idle'); setRecTime(0); setRecHint(null);
-  };
-  const recordedUrlRef = React.useRef(null);
-  recordedUrlRef.current = recordedUrl;
-  React.useEffect(() => () => { // teardown on unmount
-    const mr = recorderRef.current;
-    if (mr && mr.state !== 'inactive') { try { mr.stop(); } catch {} }
-    (streamRef.current?.getTracks() || []).forEach(t => t.stop());
-    if (recordedUrlRef.current) URL.revokeObjectURL(recordedUrlRef.current);
-  }, []);
-
-  // --- swipe up = skip to next question (only while viewing, not recording) ---
-  const swipe = React.useRef(null);
-  const onTouchStart = (e) => {
-    // Scrolling the textarea or scrubbing the audio player is not a swipe.
-    if (e.target && e.target.closest && e.target.closest('textarea, audio, input, button')) { swipe.current = null; return; }
-    const t = e.touches[0];
-    swipe.current = { x0: t.clientX, y0: t.clientY };
-  };
-  const onTouchEnd = (e) => {
-    const s = swipe.current; swipe.current = null;
-    if (!s || recState === 'recording') return;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - s.x0, dy = t.clientY - s.y0;
-    if (dy < -80 && Math.abs(dy) > Math.abs(dx) * 1.5) onSkipNext();
-    else if (dx > 90 && s.x0 <= 28) back(); // edge swipe-back
-  };
-
-  if (!q || media.length === 0) return <div style={{ padding: 80 }}>Question not found.</div>;
-  const m = media[idx];
-
-  // Tap left third = previous segment, elsewhere = next (IG stories).
-  const onMediaTap = (e) => {
-    // Autoplay can be blocked (Low Power Mode) — the first tap plays instead of flipping.
-    const v = videoRef.current;
-    if (v && v.paused) { v.play().catch(() => {}); return; }
-    if (media.length < 2) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    const frac = (e.clientX - r.left) / r.width;
-    if (frac < 0.33) setIdx(i => Math.max(0, i - 1));
-    else setIdx(i => Math.min(media.length - 1, i + 1));
-  };
-
-  const canSubmit = !!reaction && (mode === 'text' ? text.trim().length >= 3 : recState === 'recorded');
-  const submit = () => {
-    if (!canSubmit) return;
-    onSubmit({
-      qid: q.id, cents: q.cents,
-      mode: mode === 'text' ? 'text' : 'voice',
-      text: mode === 'text' ? text.trim() : null,
-      reaction,
-    });
-  };
-
-  const chip = (label) => {
-    const on = reaction === label;
-    return (
-      <button key={label} onClick={() => setReaction(on ? null : label)} style={{
-        // Sized so a 3-chip set fits one row on a 390px phone — a wrapped chip
-        // stretching full-width reads as broken.
-        flex: '1 1 0', minWidth: 0, minHeight: 46, padding: '10px 8px',
-        background: on ? PRIMARY : 'rgba(255,255,255,0.10)',
-        color: '#fff', border: `1.5px solid ${on ? PRIMARY : 'rgba(255,255,255,0.28)'}`,
-        borderRadius: 999, fontFamily: 'inherit', fontWeight: 700, fontSize: 13,
-        letterSpacing: -0.2, cursor: 'pointer', transition: 'background .2s, border-color .2s',
-        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-      }}>{label}</button>
-    );
-  };
-
-  return (
-    <div
-      onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}
-      style={{
-        height: '100%', display: 'flex', flexDirection: 'column',
-        background: '#111', color: '#fff', position: 'relative',
-        userSelect: 'none', WebkitUserSelect: 'none',
-      }}>
-      {/* Top chrome: segment bars + back + points */}
-      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 6, padding: '10px 14px 0' }}>
-        {media.length > 1 && (
-          <div style={{ display: 'flex', gap: 5, marginBottom: 10 }}>
-            {media.map((_, i) => (
-              <div key={i} style={{
-                flex: 1, height: 3, borderRadius: 2,
-                background: i <= idx ? '#fff' : 'rgba(255,255,255,0.3)',
-                transition: 'background .2s',
-              }} />
-            ))}
-          </div>
-        )}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <button onClick={back} aria-label="Back" style={{
-            width: 40, height: 40, borderRadius: '50%',
-            background: 'rgba(17,17,17,0.55)', color: '#fff', border: 0,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            cursor: 'pointer', fontSize: 20,
-          }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
-          </button>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{
-              background: 'rgba(17,17,17,0.55)', color: '#fff', borderRadius: 999,
-              padding: '6px 11px', fontSize: 10, fontWeight: 800, letterSpacing: 1, textTransform: 'uppercase',
-            }}>{q.buyerType}</span>
-            <span style={{
-              display: 'inline-flex', alignItems: 'baseline', gap: 4,
-              background: PRIMARY, color: '#fff', padding: '6px 11px', borderRadius: 999,
-              fontWeight: 800, fontSize: 14, letterSpacing: -0.4, lineHeight: 1,
-            }}>
-              {q.cents}<span style={{ fontSize: 9, fontWeight: 800, letterSpacing: 1.2, opacity: 0.9, textTransform: 'uppercase' }}>pts</span>
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Media */}
-      {/* Media is 9:16 — shown whole (contain) on a matching cream ground, so a
-          phone's slightly squarer media area never crops the product shot's
-          title or the label copy at the edges. */}
-      <div onClick={onMediaTap} style={{ flex: 1, position: 'relative', minHeight: 0, background: m.bg || '#F4EDE3' }}>
-        {m.type === 'video' ? (
-          <video
-            key={m.src}
-            ref={videoRef}
-            autoPlay muted={!sound} loop playsInline
-            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
-          >
-            {/* mp4 (H.264) for Safari/iOS; WebM fallback for codec-free Chromium builds. */}
-            <source src={m.src} type="video/mp4" />
-            {m.webm && <source src={m.webm} type="video/webm" />}
-          </video>
-        ) : (
-          <img key={m.src} src={m.src} alt={m.alt || ''} draggable={false}
-            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />
-        )}
-        {m.type === 'video' && (
-          <button
-            onClick={(e) => { e.stopPropagation(); setSound(s => !s); }}
-            style={{
-              position: 'absolute', bottom: 14, right: 14,
-              background: 'rgba(17,17,17,0.72)', color: '#fff', border: 0,
-              borderRadius: 999, padding: '8px 14px', fontSize: 11, fontWeight: 800,
-              letterSpacing: 0.8, textTransform: 'uppercase', cursor: 'pointer',
-              fontFamily: 'inherit',
-            }}>{sound ? 'Sound on' : 'Tap for sound'}</button>
-        )}
-        {media.length > 1 && (
-          <div style={{
-            position: 'absolute', bottom: 14, left: 14,
-            background: 'rgba(17,17,17,0.55)', color: 'rgba(255,255,255,0.85)',
-            borderRadius: 999, padding: '6px 11px', fontSize: 10, fontWeight: 700, letterSpacing: 0.6,
-          }}>{idx + 1} / {media.length} · tap to flip</div>
-        )}
-      </div>
-
-      {/* Bottom panel: question → react → say why. Rises with the keyboard
-          while typing so the composer and Submit stay visible. */}
-      <div style={{
-        flexShrink: 0, padding: '16px 18px calc(16px + env(safe-area-inset-bottom))',
-        background: '#111', borderTop: '1px solid rgba(255,255,255,0.08)',
-        marginBottom: kbPad,
-        transition: 'margin-bottom .2s ease',
-      }}>
-        <div style={{ fontSize: 17, fontWeight: 700, lineHeight: 1.35, letterSpacing: -0.3, textWrap: 'pretty' }}>
-          {q.text}
-        </div>
-        <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.55)', marginTop: 6, lineHeight: 1.4 }}>
-          Paid by <span style={{ color: 'rgba(255,255,255,0.85)', fontWeight: 600 }}>{q.buyer}</span> · anonymous · swipe up to skip
-        </div>
-
-        {/* Reaction chips — one even row */}
-        <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-          {reactions.map(chip)}
-        </div>
-
-        {/* Composer appears once they've reacted */}
-        {reaction && (
-          <div style={{ marginTop: 14 }}>
-            {mode === 'voice' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-                {recState !== 'recorded' ? (
-                  <React.Fragment>
-                    <button
-                      onPointerDown={holdStart}
-                      onPointerUp={holdEnd}
-                      onPointerLeave={holdEnd}
-                      onPointerCancel={holdEnd}
-                      onContextMenu={(e) => e.preventDefault()}
-                      style={{
-                        width: 84, height: 84, borderRadius: '50%',
-                        background: recState === 'recording' ? DANGER : PRIMARY,
-                        color: '#fff', border: 'none', cursor: 'pointer',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        transform: recState === 'recording' ? 'scale(1.12)' : 'scale(1)',
-                        transition: 'transform .2s, background .2s',
-                        touchAction: 'none',
-                      }}>
-                      <I.mic style={{ width: 34, height: 34 }} />
-                    </button>
-                    <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', minHeight: 18, textAlign: 'center' }}>
-                      {recState === 'recording'
-                        ? `Recording… 0:${recTime.toString().padStart(2, '0')} — release when done`
-                        : (recHint || 'Hold to talk — tell us why.')}
-                    </div>
-                    <button onClick={() => setMode('text')} style={{
-                      background: 'transparent', border: 0, color: 'rgba(255,255,255,0.6)',
-                      fontSize: 13, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline',
-                      fontFamily: 'inherit', padding: '10px 12px', minHeight: 40,
-                    }}>Type instead</button>
-                  </React.Fragment>
-                ) : (
-                  <React.Fragment>
-                    <audio src={recordedUrl} controls style={{ width: '100%', height: 40 }} />
-                    <div style={{ display: 'flex', gap: 10, width: '100%' }}>
-                      <button onClick={resetRec} style={{
-                        flex: 1, background: 'rgba(255,255,255,0.10)', border: '1.5px solid rgba(255,255,255,0.28)',
-                        color: '#fff', padding: 14, borderRadius: 12, fontFamily: 'inherit',
-                        fontWeight: 700, fontSize: 14, cursor: 'pointer',
-                      }}>Re-record</button>
-                      <PButton onClick={submit} style={{ flex: 2 }}>Submit & Earn {q.cents} pts</PButton>
-                    </div>
-                  </React.Fragment>
-                )}
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <textarea
-                  value={text}
-                  onChange={e => setText(e.target.value.slice(0, 280))}
-                  placeholder="Tell us why in a sentence or two."
-                  autoFocus
-                  style={{
-                    width: '100%', boxSizing: 'border-box', minHeight: 76,
-                    background: 'rgba(255,255,255,0.08)', color: '#fff',
-                    border: '1.5px solid rgba(255,255,255,0.24)', borderRadius: 12,
-                    padding: '12px 14px', fontFamily: 'inherit', fontSize: 16, lineHeight: 1.45,
-                    outline: 'none', resize: 'none',
-                  }}
-                />
-                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                  <button onClick={() => setMode('voice')} style={{
-                    background: 'transparent', border: 0, color: 'rgba(255,255,255,0.6)',
-                    fontSize: 13, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline',
-                    fontFamily: 'inherit', padding: '10px 12px', minHeight: 40, flexShrink: 0,
-                  }}>Use voice</button>
-                  <PButton onClick={submit} disabled={!canSubmit} style={{ flex: 1 }}>
-                    Submit & Earn {q.cents} pts
-                  </PButton>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-
-
-
 // ===== source: 3bf62a43 =====
 // Claim screen — appears after first answer, prompts for email + phone to SAVE money.
 
-function ClaimScreen({ state, onClaim, onSkip }) {
+function ClaimScreen({ state, onClaim, onSkip, onSignedIn }) {
   const [email, setEmail] = React.useState('');
   const [phone, setPhone] = React.useState('');
   const [touchedSkip, setTouchedSkip] = React.useState(false);
   const [shake, setShake] = React.useState(false);
+  // "Already texting with us?" — the member built a wallet over SMS and is
+  // opening the app for the first time; a phone code gets them back into it.
+  const [signIn, setSignIn] = React.useState(false);
+  const phoneFmt = formatUsPhone;
 
-  const phoneFmt = (raw) => {
-    const d = raw.replace(/\D/g, '').slice(0, 10);
-    if (d.length < 4)   return d;
-    if (d.length < 7)   return `(${d.slice(0,3)}) ${d.slice(3)}`;
-    return `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}`;
-  };
+  // Keyboard avoidance only on a real phone (see AnswerScreen for why the
+  // framed demo must not react to the page's keyboard).
+  const { kb } = useKeyboardInset();
+  const kbPad = useIsRealPhone() && kb > 60 ? kb : 0;
 
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   const phoneOk = phone.replace(/\D/g, '').length === 10;
   const canSave = emailOk && phoneOk;
 
   const handleSkip = () => {
-    if (!touchedSkip) {
+    // The lost-points warning only renders on the email path; on the phone
+    // sign-in path a first tap would be a silent no-op, so skip straight away.
+    if (!touchedSkip && !signIn) {
       setTouchedSkip(true);
       setShake(true);
       setTimeout(() => setShake(false), 500);
@@ -2389,7 +2004,11 @@ function ClaimScreen({ state, onClaim, onSkip }) {
         }
       />
 
-      <div style={{ padding: '8px 22px calc(24px + env(safe-area-inset-bottom))' }}>
+      <div style={{ padding: `8px 22px calc(${24 + kbPad}px + env(safe-area-inset-bottom))` }}>
+        {signIn ? (
+          <PhoneSignIn onBack={() => setSignIn(false)} onSignedIn={onSignedIn} />
+        ) : (
+        <React.Fragment>
         <div style={{ fontSize: 12, fontWeight: 800, color: PRIMARY_DARK, letterSpacing: 1, marginBottom: 8 }}>
           NICE WORK
         </div>
@@ -2453,7 +2072,17 @@ function ClaimScreen({ state, onClaim, onSkip }) {
           </PButton>
         </div>
 
-        <div style={{ marginTop: 18, padding: '14px 16px', background: SURFACE, border: `1px solid ${BORDER}`, borderRadius: 14 }}>
+        <button onClick={() => setSignIn(true)} data-phone-signin style={{
+          display: 'block', width: '100%', minHeight: 44, marginTop: 6,
+          background: 'transparent', border: 0, padding: '8px 0',
+          fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, color: INK_3,
+          cursor: 'pointer', textAlign: 'center',
+        }}>
+          Already texting with us?{' '}
+          <span style={{ color: PRIMARY_DARK, fontWeight: 700 }}>Sign in with your phone.</span>
+        </button>
+
+        <div style={{ marginTop: 12, padding: '14px 16px', background: SURFACE, border: `1px solid ${BORDER}`, borderRadius: 14 }}>
           <TrustStrip items={[
             "We never sell your name, email, or phone.",
             "You stay anonymous to question buyers.",
@@ -2464,6 +2093,150 @@ function ClaimScreen({ state, onClaim, onSkip }) {
         <div style={{ marginTop: 14, textAlign: 'center', fontSize: 12, color: INK_4 }}>
           Made by <RBL1Mark size={12} /> · <span style={{ textDecoration: 'underline', cursor: 'pointer' }}>Privacy</span>
         </div>
+        </React.Fragment>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Phone sign-in — phone → 6-digit code → token. The code goes out over the
+// member's own channel (SMS or WhatsApp) through /member/otp/*; the server
+// never says whether a number exists, so the UI can't either. In the hermetic
+// demo the API client throws by design and this shows the "not available" line.
+function PhoneSignIn({ onBack, onSignedIn }) {
+  const [step, setStep] = React.useState('phone'); // 'phone' | 'code'
+  const [phone, setPhone] = React.useState('');
+  const [code, setCode] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState(null);
+  const digits = phone.replace(/\D/g, '');
+  const phoneOk = digits.length === 10;
+  const codeOk = /^\d{6}$/.test(code);
+
+  // Every failure the API can hand back, in the member's words.
+  const explain = (e) => {
+    const status = e && e.status;
+    if (status === 429) return "Too many tries. Wait a minute, then try again.";
+    if (status === 401) return "That code didn't work. Check it, or send a new one.";
+    if (status === 400) return step === 'code' ? "Enter the 6-digit code." : "Enter a 10-digit phone number.";
+    return "Sign-in by phone isn't available right now.";
+  };
+
+  async function sendCode() {
+    if (!phoneOk || busy) return;
+    setBusy(true); setError(null);
+    try {
+      await memberApi.otpRequest(toE164(digits));
+      setCode('');
+      setStep('code');
+    } catch (e) {
+      setError(explain(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function verify() {
+    if (!codeOk || busy) return;
+    setBusy(true); setError(null);
+    try {
+      const { token, member } = await memberApi.otpVerify(toE164(digits), code);
+      onSignedIn({ token, member });
+    } catch (e) {
+      setError(explain(e));
+      setBusy(false);
+    }
+  }
+  const onEnter = (fn) => (e) => { if (e.key === 'Enter') { e.preventDefault(); fn(); } };
+  const linkStyle = {
+    background: 'transparent', border: 0, padding: '10px 8px', minHeight: 44,
+    fontFamily: 'inherit', fontSize: 13, fontWeight: 700, color: PRIMARY_DARK,
+    cursor: 'pointer', letterSpacing: -0.1,
+  };
+
+  return (
+    <div data-phone-signin-screen>
+      <div style={{ fontSize: 12, fontWeight: 800, color: PRIMARY_DARK, letterSpacing: 1, marginBottom: 8 }}>
+        WELCOME BACK
+      </div>
+      <div style={{ fontSize: 30, fontWeight: 800, color: INK, letterSpacing: -0.8, lineHeight: 1.1 }}>
+        {step === 'phone' ? 'Sign in with your phone.' : 'Enter the code we texted.'}
+      </div>
+      <div style={{ fontSize: 15, color: INK_3, marginTop: 10, lineHeight: 1.5 }}>
+        {step === 'phone'
+          ? "Use the number you've been texting from. We'll send a 6-digit code — your points are waiting."
+          : `Sent to ${formatUsPhone(digits)}. Codes expire after 10 minutes.`}
+      </div>
+
+      <div style={{ marginTop: 22, display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {step === 'phone' ? (
+          <Field label="Phone number" hint="Only the number we already know — we never share it.">
+            <input
+              type="tel"
+              value={phone}
+              onChange={e => { setPhone(formatUsPhone(e.target.value)); setError(null); }}
+              onKeyDown={onEnter(sendCode)}
+              placeholder="(555) 555-5555"
+              inputMode="tel"
+              autoComplete="tel"
+              autoFocus
+              style={inputStyle}
+            />
+          </Field>
+        ) : (
+          <Field label="6-digit code">
+            <input
+              type="text"
+              value={code}
+              onChange={e => { setCode(e.target.value.replace(/\D/g, '').slice(0, 6)); setError(null); }}
+              onKeyDown={onEnter(verify)}
+              placeholder="••••••"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={6}
+              autoComplete="one-time-code"
+              autoFocus
+              style={{ ...inputStyle, letterSpacing: 6, fontWeight: 700, fontSize: 22, textAlign: 'center' }}
+            />
+          </Field>
+        )}
+      </div>
+
+      {error && (
+        <div role="alert" style={{
+          marginTop: 14, padding: '12px 14px',
+          background: DANGER_TINT, border: `1px solid #F0C9C2`,
+          borderRadius: 12, color: DANGER, fontSize: 13, lineHeight: 1.5, fontWeight: 500,
+        }}>{error}</div>
+      )}
+
+      <div style={{ marginTop: 22 }}>
+        {step === 'phone' ? (
+          <PButton onClick={sendCode} disabled={!phoneOk || busy}>
+            {busy ? 'Sending…' : 'Text me a code'}
+          </PButton>
+        ) : (
+          <PButton onClick={verify} disabled={!codeOk || busy}>
+            {busy ? 'Checking…' : 'Verify & open my wallet'}
+          </PButton>
+        )}
+      </div>
+
+      <div style={{ marginTop: 8, display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 4 }}>
+        {step === 'code' && (
+          <React.Fragment>
+            <button onClick={sendCode} disabled={busy} style={linkStyle}>Send a new code</button>
+            <button onClick={() => { setStep('phone'); setError(null); }} style={linkStyle}>Use a different number</button>
+          </React.Fragment>
+        )}
+        <button onClick={onBack} style={{ ...linkStyle, color: INK_3 }}>Save with email instead</button>
+      </div>
+
+      <div style={{ marginTop: 14, padding: '14px 16px', background: SURFACE, border: `1px solid ${BORDER}`, borderRadius: 14 }}>
+        <TrustStrip items={[
+          "We never sell your name, email, or phone.",
+          "You stay anonymous to question buyers.",
+        ]} dense />
       </div>
     </div>
   );
@@ -3648,7 +3421,7 @@ function OnboardingScreen({ navigate, onPickFirst, state }) {
 
       {/* Action buttons (mirror the swipe directions: Skip = left, Answer = right) */}
       <div style={{
-        padding: '8px 22px 28px',
+        padding: '8px 22px 20px', // 20 (not 28): iPhone SE-class 375x667 must hold the whole block
         display: 'flex', flexDirection: 'column', gap: 12,
       }}>
         <div style={{ display: 'flex', gap: 10 }}>
@@ -3670,11 +3443,28 @@ function OnboardingScreen({ navigate, onPickFirst, state }) {
             letterSpacing: -0.1, cursor: 'pointer', textAlign: 'center',
           }}>Prefer to just talk? Try Flow mode →</button>
         )}
-        <div style={{
-          textAlign: 'center', fontSize: 12, color: INK_4, letterSpacing: 0.1,
-          paddingTop: 2,
-        }}>
-          Made by <RBL1Mark size={11} /> · Your identity is anonymous.
+        {/* Footer block: the text-to-start line shares a row group with the
+            "Made by" line so it costs ~26px, not a full 40px row + gap — on a
+            375x667 phone the full row pushed this footer past the viewport. */}
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          {SMS_NUMBER && (
+            <a href={smsHref('JOIN')} data-sms-start style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              minHeight: 26, padding: '0 8px', textAlign: 'center',
+              fontSize: 12, color: INK_4, lineHeight: 1.5, letterSpacing: 0.1,
+              textDecoration: 'none',
+            }}>
+              <span>
+                No app needed. Text <span style={{ color: INK_2, fontWeight: 700 }}>JOIN</span> to{' '}
+                <span style={{ color: INK_2, fontWeight: 700, textDecoration: 'underline', textUnderlineOffset: 3 }}>{smsDisplay(SMS_NUMBER)}</span>.
+              </span>
+            </a>
+          )}
+          <div style={{
+            textAlign: 'center', fontSize: 12, color: INK_4, letterSpacing: 0.1,
+          }}>
+            Made by <RBL1Mark size={11} /> · Your identity is anonymous.
+          </div>
         </div>
       </div>
     </div>
@@ -3746,28 +3536,11 @@ function StackCard({ q, depth, dragX = 0, dragging = false, handlers }) {
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <Eyebrow tone="gray">{q.buyerType}</Eyebrow>
             {q.trial && <Eyebrow tone="accent">Trial</Eyebrow>}
-            {q.review && <Eyebrow tone="accent">Product review</Eyebrow>}
           </div>
           <PointsStamp points={q.cents} />
         </div>
-        {/* Review questions: media hero above the question text. */}
-        {q.review?.media?.length > 0 && (
-          <div style={{
-            margin: '0 0 14px', borderRadius: 12, overflow: 'hidden',
-            // Up to 130px, but gives way first on short phones (SE) so the
-            // question text is never pushed off the card.
-            flex: '0 1 130px', minHeight: 48, background: SURFACE_TINT,
-          }}>
-            <img
-              src={(q.review.media.find(m => m.type === 'image') || q.review.media[0]).src}
-              alt=""
-              draggable={false}
-              style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center top', display: 'block', pointerEvents: 'none' }}
-            />
-          </div>
-        )}
         <div style={{
-          fontSize: q.review ? 19 : 22, fontWeight: 700, color: INK,
+          fontSize: 22, fontWeight: 700, color: INK,
           letterSpacing: -0.4, lineHeight: 1.3, textWrap: 'balance',
           flex: '1 0 auto',
         }}>{q.text}</div>
@@ -4356,10 +4129,6 @@ function FlowMeter({ active }) {
 }
 
 function FlowSlide({ q, active, result, capture, typing, typed, onTyped, onTypeInstead, onTalkInstead, onRetry, onNext }) {
-  const hero = q.review?.media?.length
-    ? (q.review.media.find(m => m.type === 'image') || q.review.media[0])
-    : null;
-  const heroSrc = hero && hero.type === 'image' ? hero.src : null;
   const answered = result?.kind === 'answered';
   const status = capture ? capture.status : 'idle';
   const listening = status === 'listening';
@@ -4386,19 +4155,6 @@ function FlowSlide({ q, active, result, capture, typing, typed, onTyped, onTypeI
       position: 'absolute', inset: 0, overflow: 'hidden',
       background: INK, color: '#fff',
     }}>
-      {heroSrc && (
-        <React.Fragment>
-          <img src={heroSrc} alt="" draggable={false} style={{
-            position: 'absolute', inset: 0, width: '100%', height: '100%',
-            objectFit: 'cover', objectPosition: 'center top',
-            opacity: 0.2, pointerEvents: 'none',
-          }} />
-          {/* Flat scrim (no gradients per the design rules) — kept heavy so the
-              question and the live captions always win over the product shot. */}
-          <div style={{ position: 'absolute', inset: 0, background: 'rgba(28,27,25,0.62)' }} />
-        </React.Fragment>
-      )}
-
       <div style={{
         position: 'relative', height: '100%', boxSizing: 'border-box',
         display: 'flex', flexDirection: 'column',
@@ -4406,11 +4162,10 @@ function FlowSlide({ q, active, result, capture, typing, typed, onTyped, onTypeI
       }}>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
           <Eyebrow tone="glass">{q.buyerType}</Eyebrow>
-          {q.review && <Eyebrow tone="glass">Product review</Eyebrow>}
           {q.trial && <Eyebrow tone="glass">Trial · paid by LoopedIn</Eyebrow>}
         </div>
         <div style={{
-          fontSize: q.review ? 23 : 26, fontWeight: 800, letterSpacing: -0.6,
+          fontSize: 26, fontWeight: 800, letterSpacing: -0.6,
           lineHeight: 1.2, textWrap: 'balance',
         }}>{q.text}</div>
         <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.62)', marginTop: 10, lineHeight: 1.5 }}>
@@ -4635,8 +4390,7 @@ function PulseApp() {
   const PULL_THRESH = 72;
   React.useEffect(() => {
     const el = screenRef.current;
-    const isReview = state.screen === 'answer' && !!findQuestion(state.qid)?.review;
-    if (!el || ['onboarding', 'flow'].includes(state.screen) || isReview) return;
+    if (!el || ['onboarding', 'flow'].includes(state.screen)) return;
     // Only arm when every scroller between the finger and the screen is at the top.
     const atTop = (target) => {
       let n = target;
@@ -4713,7 +4467,7 @@ function PulseApp() {
 
   // Book an answer into state: mark it answered, credit the points, log it.
   // Shared by the classic answer screens and Flow mode.
-  function reduceAnswer(s, { qid, cents, mode, text, addTag, qualifies, tag, reaction }) {
+  function reduceAnswer(s, { qid, cents, mode, text, addTag, qualifies, tag }) {
     if (s.answered[qid]) return s; // already booked — a double tap must not pay twice
     const usedTag = addTag || tag;
     const today = new Date().toISOString().slice(0, 10);
@@ -4723,7 +4477,7 @@ function PulseApp() {
       todayCents: (s.todayDate === today ? (s.todayCents || 0) : 0) + cents,
       answered: { ...s.answered, [qid]: true },
       qualifiedFor: usedTag && qualifies ? { ...s.qualifiedFor, [usedTag]: true } : s.qualifiedFor,
-      history: [{ qid, cents, mode, text: text ?? null, reaction: reaction || null, ts: Date.now() }, ...s.history],
+      history: [{ qid, cents, mode, text: text ?? null, ts: Date.now() }, ...s.history],
       hasAnsweredOnce: true,
       lastAnsweredId: qid,
       lastAnsweredFromFeed: true,
@@ -4732,11 +4486,10 @@ function PulseApp() {
     };
   }
 
-  // A reaction chip (product reviews) travels with the text so the server
-  // sees it too: "I'd buy it — the label looks premium".
+  // Voice answers carry no text yet (clips stay on-device), so the server
+  // gets null rather than an empty string.
   function serverText(payload) {
-    const parts = [payload.reaction, payload.text].filter(Boolean);
-    return parts.length ? parts.join(' — ') : null;
+    return payload.text && payload.text.trim() ? payload.text : null;
   }
 
   const celebrationTimer = React.useRef(null);
@@ -4758,8 +4511,8 @@ function PulseApp() {
       setCelebration(null);
       // First answer → save-your-earnings. Otherwise back to the feed, where
       // the next question is waiting at the top. (Auto-jumping straight into
-      // the next question's media read as a glitch — Flow mode is the place
-      // for the continuous feed.) Only move if the member is still on this
+      // the next question read as a glitch — Flow mode is the place for the
+      // continuous feed.) Only move if the member is still on this
       // question — a Back tap during the celebration wins.
       setState(s => (s.screen === 'answer' && s.qid === qid)
         ? { ...s, screen: firstAnswer ? 'claim' : 'feed', qid: null }
@@ -4816,6 +4569,60 @@ function PulseApp() {
     setState(s => ({ ...s, screen: 'feed' }));
   }
 
+  // Fold a server-side member record into local state. Same shape on boot
+  // (saved token) and right after a phone sign-in, so the two can't drift.
+  function applyMember(me, extra = {}) {
+    setState(s => ({
+      ...s,
+      email: me.email,
+      phone: me.phone,
+      claimed: true,
+      cents: me.cents,
+      pendingCents: me.pendingCents,
+      streak: me.streak ?? s.streak,
+      profile: { ...s.profile, ...(me.profile || {}) },
+      qualifiedFor: { ...s.qualifiedFor, ...(me.qualifiedFor || {}) },
+      answered: { ...s.answered, ...me.answered },
+      history: me.history && me.history.length ? me.history : s.history,
+      hasAnsweredOnce: s.hasAnsweredOnce || me.hasAnsweredOnce,
+      ...extra,
+    }));
+  }
+  // Pull the live question catalog so approved org questions join the feed.
+  async function pullQuestions() {
+    const qs = await memberApi.questions();
+    let added = false;
+    for (const q of qs) {
+      if (!PULSE_QUESTIONS.some(p => p.id === q.id)) {
+        PULSE_QUESTIONS.push(q);
+        added = true;
+      }
+    }
+    if (added) setState(s => ({ ...s })); // bump to re-render the feed
+  }
+  // Phone sign-in succeeded: keep the token, take over the member's wallet,
+  // land on it. Pre-claim answers on this device are replayed like onClaim,
+  // then /me is read again so the balance and Recent Activity include the
+  // points earned in-app, not just the SMS-earned ones in the verify response.
+  function onPhoneSignIn({ token, member }) {
+    setToken('member', token);
+    if (member) applyMember(member, { screen: 'wallet', qid: null });
+    else setState(s => ({ ...s, claimed: true, screen: 'wallet', qid: null }));
+    (async () => {
+      for (const h of [...(state.history || [])].reverse()) {
+        if (member && member.answered && member.answered[h.qid]) continue;
+        await memberApi.answer(h.qid, serverText(h), h.mode).catch(() => {});
+      }
+      // Profile chips filled in before signing in must reach the server too.
+      if (state.profile) {
+        await memberApi.saveProfile(state.profile, state.qualifiedFor, state.streak).catch(() => {});
+      }
+      // Offline here keeps the local state from the verify response.
+      await memberApi.me().then(me => applyMember(me)).catch(() => {});
+      await pullQuestions().catch(() => {});
+    })();
+  }
+
   function updateProfile(patch) {
     if (patch.openPicker) {
       setPicker(patch.openPicker);
@@ -4840,30 +4647,8 @@ function PulseApp() {
     if (!getToken('member')) return;
     (async () => {
       try {
-        const me = await memberApi.me();
-        setState(s => ({
-          ...s,
-          email: me.email,
-          phone: me.phone,
-          claimed: true,
-          cents: me.cents,
-          pendingCents: me.pendingCents,
-          streak: me.streak ?? s.streak,
-          profile: { ...s.profile, ...(me.profile || {}) },
-          qualifiedFor: { ...s.qualifiedFor, ...(me.qualifiedFor || {}) },
-          answered: { ...s.answered, ...me.answered },
-          history: me.history && me.history.length ? me.history : s.history,
-          hasAnsweredOnce: s.hasAnsweredOnce || me.hasAnsweredOnce,
-        }));
-        const qs = await memberApi.questions();
-        let added = false;
-        for (const q of qs) {
-          if (!PULSE_QUESTIONS.some(p => p.id === q.id)) {
-            PULSE_QUESTIONS.push(q);
-            added = true;
-          }
-        }
-        if (added) setState(s => ({ ...s })); // bump to re-render the feed
+        applyMember(await memberApi.me());
+        await pullQuestions();
       } catch (e) {
         // Only a rejected token logs the member out; a flaky network must not.
         if (e && (e.status === 401 || e.status === 403)) setToken('member', null);
@@ -4892,39 +4677,19 @@ function PulseApp() {
         openAnswer={(qid) => setState(s => ({ ...s, screen: 'answer', qid }))}
       />;
       break;
-    case 'answer': {
-      // Review questions (media + reactions) open the full-screen story flow;
-      // classic questions keep the standard answer screen.
-      const activeQ = findQuestion(state.qid);
-      const backTo = () => navigate(state.hasAnsweredOnce ? 'feed' : 'onboarding');
-      body = activeQ?.review ? (
-        <ReviewScreen
-          state={state}
-          qid={state.qid}
-          back={backTo}
-          onSubmit={onAnswered}
-          onSkipNext={() => {
-            const next = PULSE_QUESTIONS.find(x =>
-              x.feed === 'foryou' && !state.answered[x.id] && x.id !== state.qid);
-            if (next) setState(s => ({ ...s, qid: next.id }));
-            else navigate(state.hasAnsweredOnce ? 'feed' : 'onboarding');
-          }}
-        />
-      ) : (
-        <AnswerScreen
-          state={state}
-          qid={state.qid}
-          back={backTo}
-          onSubmit={onAnswered}
-        />
-      );
+    case 'answer':
+      body = <AnswerScreen
+        state={state}
+        qid={state.qid}
+        back={() => navigate(state.hasAnsweredOnce ? 'feed' : 'onboarding')}
+        onSubmit={onAnswered}
+      />;
       break;
-    }
     case 'flow':
       body = <FlowScreen state={state} onAnswer={onFlowAnswered} onExit={onFlowExit} />;
       break;
     case 'claim':
-      body = <ClaimScreen state={state} navigate={navigate} onClaim={onClaim} onSkip={onSkipClaim} />;
+      body = <ClaimScreen state={state} navigate={navigate} onClaim={onClaim} onSkip={onSkipClaim} onSignedIn={onPhoneSignIn} />;
       break;
     case 'wallet':
       body = <WalletScreen state={state} navigate={navigate} />;
@@ -4943,7 +4708,7 @@ function PulseApp() {
     <React.Fragment>
       <IOSDevice
         width={402} height={874} activeScreen={state.screen}
-        dark={state.screen === 'flow' || (state.screen === 'answer' && !!findQuestion(state.qid)?.review)}
+        dark={state.screen === 'flow'}
       >
         <div style={{
           width: '100%',

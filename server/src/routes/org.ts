@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { asyncHandler } from '../lib/async.js';
 import { prisma } from '../db.js';
 import { signToken, requireOrg } from '../auth.js';
 
@@ -36,7 +37,7 @@ async function serializeOrg(orgId: string) {
 }
 
 // Register / sign in an org by email (+ name, phone). Upserts by email.
-orgRouter.post('/register', async (req, res) => {
+orgRouter.post('/register', asyncHandler(async (req, res) => {
   const { email, name, phone } = req.body || {};
   if (!email || typeof email !== 'string') return res.status(400).json({ error: 'email required' });
   const org = await prisma.org.upsert({
@@ -46,25 +47,25 @@ orgRouter.post('/register', async (req, res) => {
   });
   const token = signToken({ kind: 'org', id: org.id });
   res.json({ token, org: await serializeOrg(org.id) });
-});
+}));
 
-orgRouter.get('/me', requireOrg, async (req, res) => {
+orgRouter.get('/me', requireOrg, asyncHandler(async (req, res) => {
   const data = await serializeOrg(req.principal!.id);
   if (!data) return res.status(404).json({ error: 'not found' });
   res.json(data);
-});
+}));
 
-orgRouter.get('/questions', requireOrg, async (req, res) => {
+orgRouter.get('/questions', requireOrg, asyncHandler(async (req, res) => {
   const qs = await prisma.question.findMany({
     where: { orgId: req.principal!.id },
     orderBy: { createdAt: 'desc' },
   });
   res.json(qs.map(serializeQuestion));
-});
+}));
 
 // Compose a question -> goes to pending (admin review). Debits balance if it
 // carries a point reward.
-orgRouter.post('/questions', requireOrg, async (req, res) => {
+orgRouter.post('/questions', requireOrg, asyncHandler(async (req, res) => {
   const orgId = req.principal!.id;
   const { text, mode, points = 0, target = 0, city, income, start, end } = req.body || {};
   if (!text) return res.status(400).json({ error: 'text required' });
@@ -102,10 +103,10 @@ orgRouter.post('/questions', requireOrg, async (req, res) => {
   }
 
   res.json({ question: serializeQuestion(q), org: await serializeOrg(orgId) });
-});
+}));
 
 // Anonymized responses for one of the org's questions + light aggregates.
-orgRouter.get('/questions/:id/responses', requireOrg, async (req, res) => {
+orgRouter.get('/questions/:id/responses', requireOrg, asyncHandler(async (req, res) => {
   const q = await prisma.question.findFirst({
     where: { id: req.params.id, orgId: req.principal!.id },
     include: { answers: { orderBy: { createdAt: 'desc' } } },
@@ -121,19 +122,19 @@ orgRouter.get('/questions/:id/responses', requireOrg, async (req, res) => {
   }));
 
   res.json({ question: serializeQuestion(q), responses });
-});
+}));
 
 // Charge up points balance (USD -> points).
-orgRouter.post('/charge', requireOrg, async (req, res) => {
+orgRouter.post('/charge', requireOrg, asyncHandler(async (req, res) => {
   const { usd, pts } = req.body || {};
   const addPts = typeof pts === 'number' ? pts : Math.round((usd || 0) * POINTS_PER_DOLLAR);
   if (!addPts || addPts <= 0) return res.status(400).json({ error: 'amount required' });
   await prisma.org.update({ where: { id: req.principal!.id }, data: { balancePts: { increment: addPts } } });
   res.json(await serializeOrg(req.principal!.id));
-});
+}));
 
 // Change plan; upgrading to Pro grants the monthly points allotment.
-orgRouter.post('/plan', requireOrg, async (req, res) => {
+orgRouter.post('/plan', requireOrg, asyncHandler(async (req, res) => {
   const { plan } = req.body || {};
   if (!['free', 'pro', 'enterprise'].includes(plan)) return res.status(400).json({ error: 'bad plan' });
   const org = await prisma.org.findUnique({ where: { id: req.principal!.id } });
@@ -146,16 +147,16 @@ orgRouter.post('/plan', requireOrg, async (req, res) => {
   }
   await prisma.org.update({ where: { id: req.principal!.id }, data });
   res.json({ org: await serializeOrg(req.principal!.id), granted });
-});
+}));
 
-orgRouter.patch('/autocharge', requireOrg, async (req, res) => {
+orgRouter.patch('/autocharge', requireOrg, asyncHandler(async (req, res) => {
   const { on, threshold, topup } = req.body || {};
   await prisma.org.update({
     where: { id: req.principal!.id },
     data: { autocharge: JSON.stringify({ on: !!on, threshold, topup }) },
   });
   res.json(await serializeOrg(req.principal!.id));
-});
+}));
 
 function timeAgo(d: Date): string {
   const mins = Math.floor((Date.now() - d.getTime()) / 60000);

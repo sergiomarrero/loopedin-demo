@@ -77,6 +77,11 @@ model Question {
   createdAt DateTime @default(now())
 
   answers Answer[]
+
+  // Member feed + engine eligibility walk filter on (status, feed); the org
+  // console lists an org's questions newest-first.
+  @@index([status, feed])
+  @@index([orgId, createdAt])
 }
 
 // A member's answer to a question (an org "response"). Always anonymized when
@@ -96,6 +101,10 @@ model Answer {
   createdAt  DateTime @default(now())
 
   @@unique([questionId, memberId])
+  // Member history/serialize is by member; org results + Vox read a question's
+  // answers in time order. (The unique above already covers questionId alone.)
+  @@index([memberId])
+  @@index([questionId, createdAt])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -119,6 +128,10 @@ model MessageLog {
   createdAt   DateTime @default(now())
 
   @@index([memberId, createdAt])
+  // Retention sweeps and the daily-cap groupBy (outbound ':push' sends since
+  // midnight) scan by time and by direction+template.
+  @@index([createdAt])
+  @@index([direction, templateKey, createdAt])
 }
 
 // One row per phone number: where they are in the conversation state machine.
@@ -133,6 +146,9 @@ model ConversationState {
   optedOut      Boolean   @default(false)
   lastInboundAt DateTime?
   updatedAt     DateTime  @updatedAt
+
+  // The scheduler pages reachable members by (flow = idle, optedOut = false).
+  @@index([flow, optedOut])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
