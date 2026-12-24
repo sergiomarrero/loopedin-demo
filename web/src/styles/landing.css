@@ -100,6 +100,14 @@
   .door:hover .go { transform: translateY(-2px); }
   .door .go .arrow { transition: transform var(--transition-fast) var(--ease); }
   .door:hover .go .arrow { transform: translateX(3px); }
+  /* SMS-first entry under the member door's button (hidden until a number is configured) */
+  .door .alt {
+    margin-top: 18px; font-size: 14px; line-height: 1.5; color: var(--text-muted);
+  }
+  .door .alt[hidden] { display: none; }
+  .door .alt b { color: var(--ink); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  .door .alt b:hover, .door .alt b:focus-visible { color: var(--brand-orange); }
+  .door .alt b:focus-visible { outline: 2px solid var(--brand-orange); outline-offset: 3px; border-radius: 2px; }
 
   /* Center seam label */
   .seam {

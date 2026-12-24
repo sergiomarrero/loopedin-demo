@@ -43,8 +43,7 @@ const memberAssets = all.filter(
     u === '/inter.woff2' ||
     u === '/apple-touch-icon.png' ||
     u === '/icon-192.png' ||
-    u === '/icon-512.png' ||
-    u.startsWith('/review/'),
+    u === '/icon-512.png',
 );
 const insightsAssets = all.filter((u) => u === '/inter.woff2' || u.startsWith('/vox/'));
 

@@ -102,10 +102,19 @@ These are product/legal requirements from the brief, not stylistic preferences:
   (same app, opens on the feed). All share `web/src/member/app.tsx`. **Flow mode** (reels-style,
   hands-free answering: mic auto-listens via Web Speech API, flick up = send + next) lives in
   app.tsx under `// ===== Flow mode` and is reachable from the feed card on every entry.
+  Questions are **text/voice only** — the product-review (image/video) questions and their
+  full-screen media flow were removed; every `answer` route is `AnswerScreen`.
+- **SMS-first entry:** `VITE_SMS_NUMBER` (E.164, e.g. `+18885551234`, set at build time on
+  Vercel) is the single source of truth for the "Text JOIN to (888) 555-1234" lines on the
+  landing member door and the onboarding screen, and for the `sms:` links. Unset → the real
+  app hides them (never show a fake number live); `/demo` + `/flow` fall back to a sample
+  `(555) 010-0199`. The claim screen has a second path, **"Already texting with us? Sign in
+  with your phone."** → `memberApi.otpRequest` → 6-digit code → `memberApi.otpVerify` →
+  token + member hydrated into state (`applyMember`, shared with boot) → wallet. In demo
+  builds the API throws by design and the UI shows "Sign-in by phone isn't available right now."
 - **Refresh keeps your place:** the app persists `screen`/`qid` and the entries no longer reset
   to onboarding on load. Phones get a custom pull-to-refresh (body is `position:fixed`, so
-  Safari's native one never fires); it's off on gesture surfaces (onboarding deck, review
-  screen, Flow). After a classic answer the app returns to the **feed** (first answer → claim).
+  Safari's native one never fires); it's off on gesture surfaces (onboarding deck, Flow). After a classic answer the app returns to the **feed** (first answer → claim).
 - The orgs console keeps a demo **Tweaks panel** (theme/density/voice) and a **Buyer/Admin**
   role switch — these are intentional demo aids.
 - Admin routes are intentionally **open** in this demo — gate behind a staff role before real launch.
