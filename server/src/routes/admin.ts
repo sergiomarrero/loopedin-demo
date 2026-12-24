@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { asyncHandler } from '../lib/async.js';
 import { prisma } from '../db.js';
 import { requireStaff } from '../auth.js';
 import { fanOutQuestion } from '../messaging/scheduler.js';
@@ -11,7 +12,7 @@ export const adminRouter = Router();
 adminRouter.use(requireStaff);
 
 // The review queue — every question awaiting approval.
-adminRouter.get('/queue', async (_req, res) => {
+adminRouter.get('/queue', asyncHandler(async (_req, res) => {
   const qs = await prisma.question.findMany({
     where: { status: 'pending' },
     orderBy: { createdAt: 'desc' },
@@ -34,10 +35,10 @@ adminRouter.get('/queue', async (_req, res) => {
       cost: q.points * q.target,
     })),
   );
-});
+}));
 
 // Approve -> goes live and enters the member feed. Reject -> refunds the org.
-adminRouter.post('/questions/:id/review', async (req, res) => {
+adminRouter.post('/questions/:id/review', asyncHandler(async (req, res) => {
   const { action } = req.body || {};
   const q = await prisma.question.findUnique({ where: { id: req.params.id } });
   if (!q) return res.status(404).json({ error: 'not found' });
@@ -60,7 +61,7 @@ adminRouter.post('/questions/:id/review', async (req, res) => {
     return res.status(400).json({ error: 'action must be approve | reject' });
   }
   res.json({ ok: true });
-});
+}));
 
 function timeAgo(d: Date): string {
   const mins = Math.floor((Date.now() - d.getTime()) / 60000);

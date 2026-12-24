@@ -4,13 +4,14 @@
 // reject unsigned traffic (brief §6.2). The auth token is never logged.
 
 import { Router } from 'express';
+import { asyncHandler } from '../lib/async.js';
 import express from 'express';
 import crypto from 'node:crypto';
 import { parseInbound, processInbound } from '../messaging/router.js';
 import { prisma } from '../db.js';
 
 export const twilioRouter = Router();
-twilioRouter.use(express.urlencoded({ extended: false }));
+twilioRouter.use(express.urlencoded({ extended: false, limit: '64kb' }));
 
 function publicUrl(path: string, req: express.Request): string {
   const base = process.env.PUBLIC_API_URL?.replace(/\/$/, '');
@@ -36,7 +37,7 @@ export function validTwilioSignature(req: express.Request, fullUrl: string): boo
 // Inbound member messages (SMS + WhatsApp share the webhook; the From prefix
 // disambiguates). Reply with empty TwiML — actual replies go out via the REST
 // API so multi-message responses work uniformly.
-twilioRouter.post('/inbound', async (req, res) => {
+twilioRouter.post('/inbound', asyncHandler(async (req, res) => {
   if (!validTwilioSignature(req, publicUrl('/api/twilio/inbound', req))) {
     return res.status(403).send('invalid signature');
   }
@@ -46,10 +47,10 @@ twilioRouter.post('/inbound', async (req, res) => {
     processInbound(inbound).catch((e) => console.error('inbound processing failed', e));
   }
   res.type('text/xml').send('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
-});
+}));
 
 // Delivery status callbacks → keep MessageLog.status current.
-twilioRouter.post('/status', async (req, res) => {
+twilioRouter.post('/status', asyncHandler(async (req, res) => {
   if (!validTwilioSignature(req, publicUrl('/api/twilio/status', req))) {
     return res.status(403).send('invalid signature');
   }
@@ -59,22 +60,23 @@ twilioRouter.post('/status', async (req, res) => {
     await prisma.messageLog.updateMany({ where: { twilioSid: sid }, data: { status } });
   }
   res.type('text/xml').send('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
-});
+}));
 
 // Dev-only conversation simulator: feed the engine without Twilio and get the
 // replies back as JSON. Never mounted in production.
 if (process.env.NODE_ENV !== 'production') {
-  twilioRouter.post('/simulate', express.json(), async (req, res) => {
-    const { from, body, channel } = req.body || {};
+  twilioRouter.post('/simulate', express.json(), asyncHandler(async (req, res) => {
+    const { from, body, channel, providerSid } = req.body || {};
     if (!from || typeof body !== 'string') return res.status(400).json({ error: 'from and body required' });
     const replies = await processInbound({
       channel: channel === 'whatsapp' ? 'whatsapp' : 'sms',
       from,
       body,
       mediaUrl: null,
-      providerSid: null,
+      // Optional: pass the same SID twice to exercise webhook-retry dedupe.
+      providerSid: typeof providerSid === 'string' && providerSid ? providerSid : null,
       buttonPayload: null,
     });
     res.json({ replies: replies.map((r) => ({ templateKey: r.templateKey, body: r.body })) });
-  });
+  }));
 }
